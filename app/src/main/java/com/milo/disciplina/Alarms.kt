@@ -1,0 +1,204 @@
+package com.milo.disciplina
+
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+const val EXTRA_BLOCK = "block_id"
+const val EXTRA_SNOOZE = "snooze"
+const val EXTRA_ACTION = "action"
+
+object AlarmScheduler {
+
+    private fun alarmIntent(ctx: Context, id: Int, snooze: Boolean): PendingIntent {
+        val i = Intent(ctx, AlarmReceiver::class.java)
+            .putExtra(EXTRA_BLOCK, id)
+            .putExtra(EXTRA_SNOOZE, snooze)
+        val code = if (snooze) 100_000 + id else id
+        return PendingIntent.getBroadcast(
+            ctx, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    fun nextTrigger(b: Block, now: LocalDateTime): LocalDateTime? {
+        if (b.days == 0) return null
+        for (d in 0..7) {
+            val date = now.toLocalDate().plusDays(d.toLong())
+            if (!b.on(date.dayOfWeek)) continue
+            val t = date.atTime(b.hour, b.minute)
+            if (t.isAfter(now)) return t
+        }
+        return null
+    }
+
+    private fun setAt(ctx: Context, millis: Long, pi: PendingIntent) {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        val canExact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+        if (canExact) {
+            val show = PendingIntent.getActivity(
+                ctx, 900_000, Intent(ctx, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(millis, show), pi)
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+        }
+    }
+
+    fun schedule(ctx: Context, b: Block, from: LocalDateTime = LocalDateTime.now()) {
+        cancel(ctx, b.id)
+        if (!b.enabled) return
+        val t = nextTrigger(b, from) ?: return
+        setAt(ctx, t.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), alarmIntent(ctx, b.id, false))
+    }
+
+    fun cancel(ctx: Context, id: Int) {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        am.cancel(alarmIntent(ctx, id, false))
+    }
+
+    fun snooze(ctx: Context, id: Int, minutes: Int = 5) {
+        setAt(ctx, System.currentTimeMillis() + minutes * 60_000L, alarmIntent(ctx, id, true))
+    }
+
+    fun scheduleAll(ctx: Context) {
+        Repo.get(ctx).blocks.value.forEach { schedule(ctx, it) }
+    }
+}
+
+object Notifs {
+    private const val CHANNEL = "alarma_bloques"
+
+    fun ensureChannel(ctx: Context) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL) != null) return
+        val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val ch = NotificationChannel(CHANNEL, "Alarmas de bloques", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Suena cuando empieza un bloque de tu horario"
+            setSound(
+                sound,
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 600, 400, 600, 400, 600)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            setBypassDnd(true)
+        }
+        nm.createNotificationChannel(ch)
+    }
+
+    private fun actionIntent(ctx: Context, id: Int, action: String, n: Int): PendingIntent {
+        val i = Intent(ctx, ActionReceiver::class.java)
+            .putExtra(EXTRA_BLOCK, id)
+            .putExtra(EXTRA_ACTION, action)
+        return PendingIntent.getBroadcast(
+            ctx, 300_000 + id * 4 + n, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    fun showAlarm(ctx: Context, b: Block) {
+        ensureChannel(ctx)
+        val open = PendingIntent.getActivity(
+            ctx, 200_000 + b.id,
+            Intent(ctx, AlarmActivity::class.java)
+                .putExtra(EXTRA_BLOCK, b.id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(ctx, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setColor(0xFFFF5A1F.toInt())
+            .setContentTitle(b.name)
+            .setContentText("Es hora · ${Fmt.dur(b.duration)}, hasta las ${Fmt.fromMin(b.endMin)}")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setFullScreenIntent(open, true)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setTimeoutAfter(5 * 60_000L)
+            .addAction(0, "Empecé", actionIntent(ctx, b.id, Actions.DONE, 0))
+            .addAction(0, "+5 min", actionIntent(ctx, b.id, Actions.SNOOZE, 1))
+            .addAction(0, "Saltar", actionIntent(ctx, b.id, Actions.SKIP, 2))
+            .build()
+        n.flags = n.flags or android.app.Notification.FLAG_INSISTENT
+        try {
+            NotificationManagerCompat.from(ctx).notify(500_000 + b.id, n)
+        } catch (e: SecurityException) {
+            // Sin permiso de notificaciones: no se puede avisar.
+        }
+    }
+
+    fun cancel(ctx: Context, id: Int) {
+        NotificationManagerCompat.from(ctx).cancel(500_000 + id)
+    }
+}
+
+object Actions {
+    const val DONE = "done"
+    const val SKIP = "skip"
+    const val SNOOZE = "snooze"
+
+    fun respond(ctx: Context, id: Int, action: String) {
+        val repo = Repo.get(ctx)
+        when (action) {
+            DONE -> repo.setStatus(LocalDate.now(), id, Status.DONE)
+            SKIP -> repo.setStatus(LocalDate.now(), id, Status.SKIP)
+            SNOOZE -> AlarmScheduler.snooze(ctx, id, 5)
+        }
+        Notifs.cancel(ctx, id)
+    }
+
+    fun save(ctx: Context, b: Block): Block {
+        val saved = Repo.get(ctx).upsert(b)
+        AlarmScheduler.schedule(ctx, saved)
+        return saved
+    }
+
+    fun delete(ctx: Context, b: Block) {
+        AlarmScheduler.cancel(ctx, b.id)
+        Repo.get(ctx).delete(b.id)
+    }
+}
+
+class AlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val id = intent.getIntExtra(EXTRA_BLOCK, -1)
+        val snooze = intent.getBooleanExtra(EXTRA_SNOOZE, false)
+        val b = Repo.get(context).block(id) ?: return
+        if (!snooze) AlarmScheduler.schedule(context, b, LocalDateTime.now().plusMinutes(1))
+        if (!b.enabled && !snooze) return
+        Notifs.showAlarm(context, b)
+    }
+}
+
+class ActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val id = intent.getIntExtra(EXTRA_BLOCK, -1)
+        val action = intent.getStringExtra(EXTRA_ACTION) ?: return
+        Actions.respond(context, id, action)
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        AlarmScheduler.scheduleAll(context)
+    }
+}
