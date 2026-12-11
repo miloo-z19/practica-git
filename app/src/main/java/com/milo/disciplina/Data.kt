@@ -33,6 +33,13 @@ class Repo private constructor(context: Context) {
     private val _logs = MutableStateFlow(loadLogs())
     val logs: StateFlow<Map<String, Map<Int, Status>>> = _logs
 
+    init {
+        if (!prefs.getBoolean("seeded", false)) {
+            if (_blocks.value.isEmpty()) DefaultSchedule.blocks.forEach { upsert(it) }
+            prefs.edit().putBoolean("seeded", true).apply()
+        }
+    }
+
     fun block(id: Int): Block? = _blocks.value.firstOrNull { it.id == id }
 
     @Synchronized
@@ -184,4 +191,30 @@ object Fmt {
     }
 
     val dayLetters = listOf("L", "M", "X", "J", "V", "S", "D")
+}
+
+/** Horario inicial de Milo. Días: L=1, M=2, X=4, J=8, V=16, S=32, D=64. */
+object DefaultSchedule {
+    private const val ALL = 127
+    private const val LV = 31
+    private const val LS = 63
+
+    val blocks = listOf(
+        Block(0, "Despertar y cepillarse", 6, 30, 15, ALL),
+        Block(0, "Ejercicio en casa", 6, 45, 30, ALL),
+        Block(0, "Desayuno / cocinar", 7, 15, 45, ALL),
+        Block(0, "Estudiar (U)", 8, 0, 120, LV),
+        Block(0, "Descanso", 10, 0, 15, LV),
+        Block(0, "Programación", 10, 15, 120, LS),
+        Block(0, "Almuerzo", 12, 15, 45, ALL),
+        Block(0, "Cosas de la casa", 13, 0, 45, ALL),
+        Block(0, "Inglés", 13, 45, 45, LS),
+        Block(0, "Grabar / editar videos", 14, 30, 90, LS),
+        Block(0, "Descanso", 16, 0, 30, 1 or 2 or 4 or 16),
+        Block(0, "Cancha", 16, 30, 90, 2),
+        Block(0, "Ver a mi novia", 16, 0, 240, 8 or 32),
+        Block(0, "Programación: proyecto propio", 18, 0, 90, 1 or 4 or 16),
+        Block(0, "Leer", 21, 45, 30, ALL),
+        Block(0, "Apagar todo y dormir", 22, 15, 15, ALL),
+    )
 }
