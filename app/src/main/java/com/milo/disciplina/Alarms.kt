@@ -25,6 +25,12 @@ import java.time.ZoneId
 const val EXTRA_BLOCK = "block_id"
 const val EXTRA_SNOOZE = "snooze"
 const val EXTRA_ACTION = "action"
+const val TEST_ID = 99_999
+
+fun testBlock(): Block {
+    val t = java.time.LocalTime.now()
+    return Block(TEST_ID, "Aviso de prueba", t.hour, t.minute, 15, 127)
+}
 
 object AlarmScheduler {
 
@@ -78,6 +84,11 @@ object AlarmScheduler {
 
     fun snooze(ctx: Context, id: Int, minutes: Int = 5) {
         setAt(ctx, System.currentTimeMillis() + minutes * 60_000L, alarmIntent(ctx, id, true))
+    }
+
+    /** Lanza un aviso de prueba en unos segundos, sin importar la fecha de inicio. */
+    fun test(ctx: Context, seconds: Int = 15) {
+        setAt(ctx, System.currentTimeMillis() + seconds * 1000L, alarmIntent(ctx, TEST_ID, false))
     }
 
     fun scheduleAll(ctx: Context) {
@@ -164,6 +175,11 @@ object Actions {
 
     fun respond(ctx: Context, id: Int, action: String) {
         val repo = Repo.get(ctx)
+        if (id == TEST_ID) {
+            if (action == SNOOZE) AlarmScheduler.snooze(ctx, id, 5)
+            Notifs.cancel(ctx, id)
+            return
+        }
         when (action) {
             DONE -> repo.setStatus(LocalDate.now(), id, Status.DONE)
             SKIP -> repo.setStatus(LocalDate.now(), id, Status.SKIP)
@@ -188,6 +204,11 @@ class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getIntExtra(EXTRA_BLOCK, -1)
         val snooze = intent.getBooleanExtra(EXTRA_SNOOZE, false)
+        if (id == TEST_ID) {
+            Notifs.showAlarm(context, testBlock())
+            FullScreen.launch(context, id, goAsync())
+            return
+        }
         val b = Repo.get(context).block(id) ?: return
         if (!snooze) AlarmScheduler.schedule(context, b, LocalDateTime.now().plusMinutes(1))
         if (!b.enabled && !snooze) return

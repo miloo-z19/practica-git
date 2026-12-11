@@ -351,6 +351,8 @@ fun TodayScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text("Revisa tu horario en la pestaña Horario.", style = S.body, color = C.dim)
+                    Spacer(Modifier.height(28.dp))
+                    TestButton()
                 }
             }
             return@LazyColumn
@@ -563,7 +565,11 @@ fun ScheduleScreen(
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 110.dp)) {
             item {
                 Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 20.dp)) {
-                    Text("Horario", style = S.title, color = C.text)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Horario", style = S.title, color = C.text)
+                        Spacer(Modifier.weight(1f))
+                        TestButton(compact = true)
+                    }
                     Spacer(Modifier.height(4.dp))
                     val weekly = blocks.filter { it.enabled }.sumOf { b -> b.duration * Integer.bitCount(b.days) }
                     Text(
@@ -872,4 +878,32 @@ fun QuickDays(text: String, onClick: () -> Unit) {
         text, style = S.num.copy(fontSize = 12.sp), color = C.muted,
         modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 4.dp),
     )
+}
+
+@Composable
+fun TestButton(compact: Boolean = false) {
+    val ctx = LocalContext.current
+    var sent by remember { mutableStateOf(false) }
+    LaunchedEffect(sent) {
+        if (sent) {
+            delay(20_000)
+            sent = false
+        }
+    }
+    val label = if (sent) "Llega en 15 s…" else "Probar aviso"
+    val click = {
+        if (!sent) {
+            AlarmScheduler.test(ctx)
+            sent = true
+        }
+    }
+    if (compact) {
+        Text(
+            label, style = S.num.copy(fontSize = 13.sp), color = if (sent) C.accent else C.muted,
+            modifier = Modifier.clip(RoundedCornerShape(50)).background(C.surface2).clickable { click() }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+    } else {
+        GhostButton(label) { click() }
+    }
 }

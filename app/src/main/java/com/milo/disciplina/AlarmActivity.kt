@@ -56,7 +56,7 @@ class AlarmActivity : ComponentActivity() {
         )
 
         val id = intent.getIntExtra(EXTRA_BLOCK, -1)
-        val block = Repo.get(this).block(id)
+        val block = if (id == TEST_ID) testBlock() else Repo.get(this).block(id)
         if (block == null) {
             finish()
             return
