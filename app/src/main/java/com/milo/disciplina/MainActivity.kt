@@ -142,6 +142,13 @@ fun permissionIssues(ctx: Context): List<Issue> {
             )
         }
     }
+    if (!Settings.canDrawOverlays(ctx)) {
+        out += Issue(
+            "Mostrar sobre otras apps",
+            "Para que el aviso ocupe toda la pantalla aunque estés usando el teléfono.",
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg),
+        )
+    }
     if (Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent()) {
         out += Issue(
             "Pantalla completa desactivada",
@@ -205,6 +212,7 @@ fun App(resumeTick: Int) {
                         blocks = blocks,
                         statusOf = { id -> logs[now.toLocalDate().toString()]?.get(id) },
                         streak = remember(blocks, logs, now.toLocalDate()) { repo.streak(now.toLocalDate()) },
+                        startDate = repo.startDate,
                         issues = issues,
                         onBlock = { actionFor = it },
                         onMarkDone = { repo.setStatus(LocalDate.now(), it.id, Status.DONE) },
@@ -274,6 +282,7 @@ fun TodayScreen(
     blocks: List<Block>,
     statusOf: (Int) -> Status?,
     streak: Int,
+    startDate: LocalDate,
     issues: List<Issue>,
     onBlock: (Block) -> Unit,
     onMarkDone: (Block) -> Unit,
@@ -322,6 +331,28 @@ fun TodayScreen(
 
         if (blocks.isEmpty()) {
             item { EmptyState(onCreate) }
+            return@LazyColumn
+        }
+
+        if (today.isBefore(startDate)) {
+            val first = blocks.filter { it.enabled && it.on(startDate.dayOfWeek) }.minByOrNull { it.startMin }
+            val startName = startDate.dayOfWeek.getDisplayName(JTextStyle.FULL, ES)
+            item {
+                Column(Modifier.padding(horizontal = 24.dp).padding(top = 36.dp)) {
+                    Text("ARRANCA EL ${startName.uppercase(ES)} ${startDate.dayOfMonth}", style = S.label, color = C.accent)
+                    Spacer(Modifier.height(10.dp))
+                    Text(if (startDate == today.plusDays(1)) "Mañana empiezas." else "Pronto empiezas.", style = S.hero, color = C.text)
+                    Spacer(Modifier.height(10.dp))
+                    if (first != null) {
+                        Text(
+                            "Primer aviso: ${Fmt.full(first.hour, first.minute)} · ${first.name}",
+                            style = S.body, color = C.muted,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Revisa tu horario en la pestaña Horario.", style = S.body, color = C.dim)
+                }
+            }
             return@LazyColumn
         }
 

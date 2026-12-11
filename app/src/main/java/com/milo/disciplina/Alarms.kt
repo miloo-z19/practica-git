@@ -7,6 +7,12 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.View
+import android.view.WindowManager
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
@@ -32,13 +38,14 @@ object AlarmScheduler {
         )
     }
 
-    fun nextTrigger(b: Block, now: LocalDateTime): LocalDateTime? {
+    fun nextTrigger(b: Block, now: LocalDateTime, start: LocalDate = LocalDate.MIN): LocalDateTime? {
         if (b.days == 0) return null
+        val from = if (now.toLocalDate().isBefore(start)) start.atStartOfDay().minusSeconds(1) else now
         for (d in 0..7) {
-            val date = now.toLocalDate().plusDays(d.toLong())
+            val date = from.toLocalDate().plusDays(d.toLong())
             if (!b.on(date.dayOfWeek)) continue
             val t = date.atTime(b.hour, b.minute)
-            if (t.isAfter(now)) return t
+            if (t.isAfter(from)) return t
         }
         return null
     }
@@ -60,7 +67,7 @@ object AlarmScheduler {
     fun schedule(ctx: Context, b: Block, from: LocalDateTime = LocalDateTime.now()) {
         cancel(ctx, b.id)
         if (!b.enabled) return
-        val t = nextTrigger(b, from) ?: return
+        val t = nextTrigger(b, from, Repo.get(ctx).startDate) ?: return
         setAt(ctx, t.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), alarmIntent(ctx, b.id, false))
     }
 
@@ -79,26 +86,26 @@ object AlarmScheduler {
 }
 
 object Notifs {
-    private const val CHANNEL = "alarma_bloques"
+    private const val CHANNEL = "aviso_bloques"
+    private const val OLD_CHANNEL = "alarma_bloques"
 
     fun ensureChannel(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(OLD_CHANNEL) != null) nm.deleteNotificationChannel(OLD_CHANNEL)
         if (nm.getNotificationChannel(CHANNEL) != null) return
-        val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        val ch = NotificationChannel(CHANNEL, "Alarmas de bloques", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Suena cuando empieza un bloque de tu horario"
+        val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val ch = NotificationChannel(CHANNEL, "Avisos de bloques", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Aviso a pantalla completa cuando empieza un bloque"
             setSound(
                 sound,
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
             )
             enableVibration(true)
-            vibrationPattern = longArrayOf(0, 600, 400, 600, 400, 600)
+            vibrationPattern = longArrayOf(0, 250, 150, 250)
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
-            setBypassDnd(true)
         }
         nm.createNotificationChannel(ch)
     }
@@ -133,12 +140,11 @@ object Notifs {
             .setContentIntent(open)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setTimeoutAfter(5 * 60_000L)
+            .setTimeoutAfter(10 * 60_000L)
             .addAction(0, "Empecé", actionIntent(ctx, b.id, Actions.DONE, 0))
             .addAction(0, "+5 min", actionIntent(ctx, b.id, Actions.SNOOZE, 1))
             .addAction(0, "Saltar", actionIntent(ctx, b.id, Actions.SKIP, 2))
             .build()
-        n.flags = n.flags or android.app.Notification.FLAG_INSISTENT
         try {
             NotificationManagerCompat.from(ctx).notify(500_000 + b.id, n)
         } catch (e: SecurityException) {
@@ -185,7 +191,9 @@ class AlarmReceiver : BroadcastReceiver() {
         val b = Repo.get(context).block(id) ?: return
         if (!snooze) AlarmScheduler.schedule(context, b, LocalDateTime.now().plusMinutes(1))
         if (!b.enabled && !snooze) return
+        if (LocalDate.now().isBefore(Repo.get(context).startDate)) return
         Notifs.showAlarm(context, b)
+        FullScreen.launch(context, b.id, goAsync())
     }
 }
 
@@ -212,5 +220,50 @@ class BootReceiver : BroadcastReceiver() {
         // Solo reacciona a avisos del sistema; ignora cualquier otro intent.
         if (intent.action !in allowed) return
         AlarmScheduler.scheduleAll(context)
+    }
+}
+
+/**
+ * Abre el aviso a pantalla completa aunque estés usando el teléfono.
+ * Necesita el permiso "Mostrar sobre otras apps". Android 15+ exige una ventana
+ * superpuesta visible para abrir pantallas desde segundo plano, así que se pone
+ * una ventana mínima un instante y luego se quita. Si algo falla, queda la notificación.
+ */
+object FullScreen {
+    fun launch(ctx: Context, id: Int, pending: BroadcastReceiver.PendingResult) {
+        val app = ctx.applicationContext
+        if (!Settings.canDrawOverlays(app)) {
+            pending.finish()
+            return
+        }
+        val wm = app.getSystemService(WindowManager::class.java)
+        val view = View(app)
+        val lp = WindowManager.LayoutParams(
+            1, 1,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        )
+        var added = false
+        try {
+            wm.addView(view, lp)
+            added = true
+        } catch (e: Exception) {
+        }
+        val h = Handler(Looper.getMainLooper())
+        h.postDelayed({
+            try {
+                app.startActivity(
+                    Intent(app, AlarmActivity::class.java)
+                        .putExtra(EXTRA_BLOCK, id)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                )
+            } catch (e: Exception) {
+            }
+            h.postDelayed({
+                if (added) try { wm.removeView(view) } catch (e: Exception) { }
+                pending.finish()
+            }, 1500)
+        }, 250)
     }
 }

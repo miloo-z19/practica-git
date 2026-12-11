@@ -36,9 +36,14 @@ class Repo private constructor(context: Context) {
     init {
         if (!prefs.getBoolean("seeded", false)) {
             if (_blocks.value.isEmpty()) DefaultSchedule.blocks.forEach { upsert(it) }
+            prefs.edit().putString("start_date", DefaultSchedule.START.toString()).apply()
             prefs.edit().putBoolean("seeded", true).apply()
         }
     }
+
+    /** Día en que arranca el horario. Antes de esa fecha no hay avisos. */
+    val startDate: LocalDate
+        get() = prefs.getString("start_date", null)?.let { LocalDate.parse(it) } ?: LocalDate.MIN
 
     fun block(id: Int): Block? = _blocks.value.firstOrNull { it.id == id }
 
@@ -87,6 +92,7 @@ class Repo private constructor(context: Context) {
         var count = if (complete(today)) 1 else 0
         var d = today.minusDays(1)
         repeat(365) {
+            if (d.isBefore(startDate)) return count
             val (_, total) = dayResult(d)
             if (total > 0) {
                 if (complete(d)) count++ else return count
@@ -195,6 +201,7 @@ object Fmt {
 
 /** Horario inicial de Milo. Días: L=1, M=2, X=4, J=8, V=16, S=32, D=64. */
 object DefaultSchedule {
+    val START: LocalDate = LocalDate.of(2026, 12, 12)
     private const val ALL = 127
     private const val LV = 31
     private const val LS = 63
