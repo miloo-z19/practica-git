@@ -192,13 +192,25 @@ class AlarmReceiver : BroadcastReceiver() {
 class ActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getIntExtra(EXTRA_BLOCK, -1)
+        if (id <= 0) return
         val action = intent.getStringExtra(EXTRA_ACTION) ?: return
+        if (action !in setOf(Actions.DONE, Actions.SKIP, Actions.SNOOZE)) return
         Actions.respond(context, id, action)
     }
 }
 
 class BootReceiver : BroadcastReceiver() {
+    private val allowed = setOf(
+        Intent.ACTION_BOOT_COMPLETED,
+        Intent.ACTION_TIME_CHANGED,
+        Intent.ACTION_TIMEZONE_CHANGED,
+        Intent.ACTION_MY_PACKAGE_REPLACED,
+        AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+    )
+
     override fun onReceive(context: Context, intent: Intent) {
+        // Solo reacciona a avisos del sistema; ignora cualquier otro intent.
+        if (intent.action !in allowed) return
         AlarmScheduler.scheduleAll(context)
     }
 }
